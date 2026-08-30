@@ -1,0 +1,180 @@
+#!/usr/bin/env python3.11
+
+import click
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.text import Text
+
+console = Console()
+
+CONFIG_PATH = Path.home() / ".dlme.json"
+DEFAULT_SAVE_PATH = Path.home() / "Desktop" / "videos"
+
+def load_config():
+    if CONFIG_PATH.exists():
+        try:
+            with open(CONFIG_PATH) as f:
+                return json.load(f)
+        except:
+            pass
+    return {}
+
+def save_config(config):
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(config, f, indent=2)
+
+def get_save_path(config):
+    path = Path(config.get("save_path", DEFAULT_SAVE_PATH))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+def check_yt_dlp():
+    try:
+        subprocess.run(["yt-dlp", "--version"], capture_output=True, check=True)
+        return True
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return False
+
+
+@click.group(invoke_without_command=True)
+@click.argument("url", required=False)
+@click.option("-q", "--quality", default=None, help="Video quality (e.g. 720, 1080, best, worst)")
+@click.option("-a", "--audio-only", is_flag=True, help="Download audio only (mp3)")
+@click.option("-p", "--path", default=None, help="Custom save path")
+@click.option("--playlist", is_flag=True, help="Download entire playlist")
+@click.pass_context
+def cli(ctx, url, quality, audio_only, path, playlist):
+    """
+    \b
+    dlme — download any video, simply.
+
+    \b
+    Examples:
+      dlme https://youtube.com/watch?v=...
+      dlme https://tiktok.com/...
+      dlme -q 1080 https://youtube.com/watch?v=...
+      dlme --audio-only https://youtube.com/watch?v=...
+      dlme --playlist https://youtube.com/playlist?list=...
+    """
+    if ctx.invoked_subcommand is not None:
+        return
+
+    if not url:
+        click.echo(ctx.get_help())
+        return
+
+    if not check_yt_dlp():
+        console.print(Panel(
+            "[red]yt-dlp is not installed.[/red]\n\nRun: [bold]pip install yt-dlp[/bold]",
+            title="Missing dependency",
+            border_style="red"
+        ))
+        sys.exit(1)
+
+    config = load_config()
+    save_path = Path(path) if path else get_save_path(config)
+    save_path.mkdir(parents=True, exist_ok=True)
+
+    # Build yt-dlp command
+    cmd = ["yt-dlp"]
+
+    if audio_only:
+        cmd += ["-x", "--audio-format", "mp3"]
+        console.print(f"[bold cyan]🎵 Audio only mode[/bold cyan] → mp3")
+    else:
+        if quality:
+            if quality in ("best", "worst"):
+                cmd += ["-f", quality]
+            else:
+                cmd += ["-f", f"bestvideo[height<={quality}]+bestaudio[ext=m4a]/bestvideo[height<={quality}]+bestaudio/best[height<={quality}]"]
+            console.print(f"[bold cyan]📺 Quality:[/bold cyan] {quality}p")
+        else:
+            cmd += ["-f", "bestvideo+bestaudio[ext=m4a]/bestvideo+bestaudio/best"]
+
+        # Re-encode audio to AAC for universal compatibility
+        cmd += ["--audio-multistreams", "--postprocessor-args", "ffmpeg:-c:a aac"]
+
+    if not playlist:
+        cmd += ["--no-playlist"]
+
+    cmd += [
+        "--merge-output-format", "mp4",
+        "-o", str(save_path / "%(title)s.%(ext)s"),
+        "--progress",
+        "--newline",
+        url
+    ]
+
+    console.print(Panel(
+        f"[bold]{url}[/bold]\n[dim]Saving to → {save_path}[/dim]",
+        title="[bold green]⬇ Downloading[/bold green]",
+        border_style="green"
+    ))
+
+    try:
+        result = subprocess.run(cmd)
+        if result.returncode == 0:
+            console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
+            return
+
+        console.print("\n[yellow]⚠ Retrying with android player client…[/yellow]")
+        fallback_cmd = cmd[:-1] + ["--extractor-args", "youtube:player_client=android", url]
+        result = subprocess.run(fallback_cmd)
+        if result.returncode == 0:
+            console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
+        else:
+            console.print("\n[bold red]✗ Download failed.[/bold red] The URL may be private, geo-blocked, or invalid.")
+            sys.exit(1)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Cancelled.[/yellow]")
+        sys.exit(0)
+
+
+@cli.command()
+def update():
+    """Update yt-dlp to the latest version."""
+    console.print("[bold cyan]Updating yt-dlp…[/bold cyan]")
+    result = subprocess.run(["pip", "install", "-U", "yt-dlp"], capture_output=False)
+    if result.returncode == 0:
+        console.print("[bold green]✓ yt-dlp is up to date![/bold green]")
+    else:
+        console.print("[bold red]✗ Update failed. Try: pip install -U yt-dlp[/bold red]")
+
+
+@cli.command()
+@click.option("--path", default=None, help="Set default save path")
+@click.option("--quality", default=None, help="Set default quality (e.g. 720, 1080, best)")
+@click.option("--show", is_flag=True, help="Show current config")
+def config(path, quality, show):
+    """View or change your default settings."""
+    cfg = load_config()
+
+    if show or (not path and not quality):
+        save = cfg.get("save_path", str(DEFAULT_SAVE_PATH))
+        q = cfg.get("quality", "best")
+        console.print(Panel(
+            f"[bold]Save path:[/bold] {save}\n[bold]Default quality:[/bold] {q}\n[bold]Config file:[/bold] {CONFIG_PATH}",
+            title="dlme config",
+            border_style="cyan"
+        ))
+        return
+
+    if path:
+        cfg["save_path"] = str(Path(path).expanduser())
+        console.print(f"[green]✓[/green] Save path set to [bold]{cfg['save_path']}[/bold]")
+
+    if quality:
+        cfg["quality"] = quality
+        console.print(f"[green]✓[/green] Default quality set to [bold]{quality}[/bold]")
+
+    save_config(cfg)
+
+
+if __name__ == "__main__":
+    cli()

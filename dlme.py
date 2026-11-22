@@ -16,6 +16,9 @@ console = Console()
 CONFIG_PATH = Path.home() / ".dlme.json"
 DEFAULT_SAVE_PATH = Path.home() / "Desktop" / "videos"
 
+# Order in which browsers are tried for cookies when cookies_browser is "auto"
+BROWSER_ORDER = ["chrome", "brave", "firefox", "edge", "opera", "vivaldi", "safari"]
+
 def load_config():
     if CONFIG_PATH.exists():
         try:
@@ -103,13 +106,29 @@ def cli(ctx, url, quality, audio_only, path, playlist):
     if not playlist:
         cmd += ["--no-playlist"]
 
+    # Network resilience: avoid hanging forever and auto-retry flaky connections
+    cmd += [
+        "--socket-timeout", "30",
+        "--retries", "5",
+        "--extractor-retries", "5",
+    ]
+
     cmd += [
         "--merge-output-format", "mp4",
         "-o", str(save_path / "%(title)s.%(ext)s"),
         "--progress",
         "--newline",
-        url
     ]
+
+    # Which browsers to pull cookies from, in order.
+    # "auto" (default) walks through all of them until one works.
+    browser_cfg = config.get("cookies_browser", "auto")
+    if browser_cfg and browser_cfg.lower() == "none":
+        browsers = [None]
+    elif browser_cfg and browser_cfg.lower() != "auto":
+        browsers = [browser_cfg]
+    else:
+        browsers = BROWSER_ORDER
 
     console.print(Panel(
         f"[bold]{url}[/bold]\n[dim]Saving to → {save_path}[/dim]",
@@ -118,19 +137,26 @@ def cli(ctx, url, quality, audio_only, path, playlist):
     ))
 
     try:
-        result = subprocess.run(cmd)
-        if result.returncode == 0:
-            console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
-            return
+        for browser in browsers:
+            cookie_args = ["--cookies-from-browser", browser] if browser else []
+            if browser:
+                console.print(f"[dim]🍪 Trying cookies from [bold]{browser}[/bold]…[/dim]")
 
-        console.print("\n[yellow]⚠ Retrying with android player client…[/yellow]")
-        fallback_cmd = cmd[:-1] + ["--extractor-args", "youtube:player_client=android", url]
-        result = subprocess.run(fallback_cmd)
-        if result.returncode == 0:
-            console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
-        else:
-            console.print("\n[bold red]✗ Download failed.[/bold red] The URL may be private, geo-blocked, or invalid.")
-            sys.exit(1)
+            # Primary: android player client (more reliable past geo/login walls)
+            primary_cmd = cmd + cookie_args + ["--extractor-args", "youtube:player_client=android", url]
+            if subprocess.run(primary_cmd).returncode == 0:
+                console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
+                return
+
+            # Fallback: default player client
+            console.print("\n[yellow]⚠ Retrying with default player client…[/yellow]")
+            fallback_cmd = cmd + cookie_args + [url]
+            if subprocess.run(fallback_cmd).returncode == 0:
+                console.print(f"\n[bold green]✓ Done![/bold green] Saved to [dim]{save_path}[/dim]")
+                return
+
+        console.print("\n[bold red]✗ Download failed.[/bold red] The URL may be private, geo-blocked, or invalid.")
+        sys.exit(1)
     except KeyboardInterrupt:
         console.print("\n[yellow]Cancelled.[/yellow]")
         sys.exit(0)
@@ -150,16 +176,18 @@ def update():
 @cli.command()
 @click.option("--path", default=None, help="Set default save path")
 @click.option("--quality", default=None, help="Set default quality (e.g. 720, 1080, best)")
+@click.option("--cookies-browser", default=None, help="Browser to read cookies from: 'auto' (try all), a name (chrome, brave, firefox, edge, opera, vivaldi, safari), or 'none'")
 @click.option("--show", is_flag=True, help="Show current config")
-def config(path, quality, show):
+def config(path, quality, cookies_browser, show):
     """View or change your default settings."""
     cfg = load_config()
 
-    if show or (not path and not quality):
+    if show or (not path and not quality and not cookies_browser):
         save = cfg.get("save_path", str(DEFAULT_SAVE_PATH))
         q = cfg.get("quality", "best")
+        cb = cfg.get("cookies_browser", "auto")
         console.print(Panel(
-            f"[bold]Save path:[/bold] {save}\n[bold]Default quality:[/bold] {q}\n[bold]Config file:[/bold] {CONFIG_PATH}",
+            f"[bold]Save path:[/bold] {save}\n[bold]Default quality:[/bold] {q}\n[bold]Cookies browser:[/bold] {cb}\n[bold]Config file:[/bold] {CONFIG_PATH}",
             title="dlme config",
             border_style="cyan"
         ))
@@ -172,6 +200,10 @@ def config(path, quality, show):
     if quality:
         cfg["quality"] = quality
         console.print(f"[green]✓[/green] Default quality set to [bold]{quality}[/bold]")
+
+    if cookies_browser:
+        cfg["cookies_browser"] = cookies_browser
+        console.print(f"[green]✓[/green] Cookies browser set to [bold]{cookies_browser}[/bold]")
 
     save_config(cfg)
 

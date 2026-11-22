@@ -40,9 +40,13 @@ def get_save_path(config):
     path.mkdir(parents=True, exist_ok=True)
     return path
 
+# Always invoke yt-dlp through the same interpreter that runs dlme, so we use
+# the pip-installed package and not some older yt-dlp.exe earlier in PATH.
+YT_DLP = [sys.executable, "-m", "yt_dlp"]
+
 def check_yt_dlp():
     try:
-        subprocess.run(["yt-dlp", "--version"], capture_output=True, check=True)
+        subprocess.run(YT_DLP + ["--version"], capture_output=True, check=True)
         return True
     except (FileNotFoundError, subprocess.CalledProcessError):
         return False
@@ -95,7 +99,7 @@ def cli(ctx, url, quality, audio_only, path, playlist, cookies_file):
     save_path.mkdir(parents=True, exist_ok=True)
 
     # Build yt-dlp command
-    cmd = ["yt-dlp"]
+    cmd = list(YT_DLP)
 
     if audio_only:
         cmd += ["-x", "--audio-format", "mp3"]

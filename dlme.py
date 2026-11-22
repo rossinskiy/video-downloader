@@ -72,6 +72,12 @@ def cli(ctx, url, quality, audio_only, path, playlist):
         click.echo(ctx.get_help())
         return
 
+    # The group has an optional URL argument, which otherwise swallows a
+    # subcommand name (e.g. `dlme update` → url="update"). Dispatch it.
+    if url in cli.commands:
+        ctx.invoke(cli.commands[url])
+        return
+
     if not check_yt_dlp():
         console.print(Panel(
             "[red]yt-dlp is not installed.[/red]\n\nRun: [bold]pip install yt-dlp[/bold]",
@@ -166,7 +172,7 @@ def cli(ctx, url, quality, audio_only, path, playlist):
 def update():
     """Update yt-dlp to the latest version."""
     console.print("[bold cyan]Updating yt-dlp…[/bold cyan]")
-    result = subprocess.run(["pip", "install", "-U", "yt-dlp"], capture_output=False)
+    result = subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"], capture_output=False)
     if result.returncode == 0:
         console.print("[bold green]✓ yt-dlp is up to date![/bold green]")
     else:

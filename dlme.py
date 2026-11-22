@@ -16,6 +16,9 @@ console = Console()
 CONFIG_PATH = Path.home() / ".dlme.json"
 DEFAULT_SAVE_PATH = Path.home() / "Desktop" / "videos"
 
+# A cookies.txt placed next to dlme.py is used automatically.
+DEFAULT_COOKIES_FILE = Path(__file__).resolve().parent / "cookies.txt"
+
 # Order in which browsers are tried for cookies when cookies_browser is "auto"
 BROWSER_ORDER = ["chrome", "brave", "firefox", "edge", "opera", "vivaldi", "safari"]
 
@@ -133,13 +136,21 @@ def cli(ctx, url, quality, audio_only, path, playlist, cookies_file):
     if cookies_file:
         cookie_sources = [("file", cookies_file)]
     else:
+        cookie_sources = []
+        # A cookies.txt sitting next to dlme.py is tried first.
+        if DEFAULT_COOKIES_FILE.exists():
+            cookie_sources.append(("file", str(DEFAULT_COOKIES_FILE)))
+
         browser_cfg = config.get("cookies_browser", "auto")
         if browser_cfg and browser_cfg.lower() == "none":
-            cookie_sources = [(None, None)]
+            pass
         elif browser_cfg and browser_cfg.lower() != "auto":
-            cookie_sources = [("browser", browser_cfg)]
+            cookie_sources.append(("browser", browser_cfg))
         else:
-            cookie_sources = [("browser", b) for b in BROWSER_ORDER]
+            cookie_sources += [("browser", b) for b in BROWSER_ORDER]
+
+        if not cookie_sources:
+            cookie_sources = [(None, None)]
 
     console.print(Panel(
         f"[bold]{url}[/bold]\n[dim]Saving to → {save_path}[/dim]",

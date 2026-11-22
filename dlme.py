@@ -51,8 +51,9 @@ def check_yt_dlp():
 @click.option("-a", "--audio-only", is_flag=True, help="Download audio only (mp3)")
 @click.option("-p", "--path", default=None, help="Custom save path")
 @click.option("--playlist", is_flag=True, help="Download entire playlist")
+@click.option("-c", "--cookies", "cookies_file", default=None, type=click.Path(exists=True, dir_okay=False), help="Path to a cookies.txt file (overrides browser cookies)")
 @click.pass_context
-def cli(ctx, url, quality, audio_only, path, playlist):
+def cli(ctx, url, quality, audio_only, path, playlist, cookies_file):
     """
     \b
     dlme — download any video, simply.
@@ -126,15 +127,19 @@ def cli(ctx, url, quality, audio_only, path, playlist):
         "--newline",
     ]
 
-    # Which browsers to pull cookies from, in order.
-    # "auto" (default) walks through all of them until one works.
-    browser_cfg = config.get("cookies_browser", "auto")
-    if browser_cfg and browser_cfg.lower() == "none":
-        browsers = [None]
-    elif browser_cfg and browser_cfg.lower() != "auto":
-        browsers = [browser_cfg]
+    # Decide where cookies come from. An explicit cookies.txt file wins;
+    # otherwise pull from browsers. "auto" (default) walks the list until
+    # one works, "none" skips cookies, a name uses just that browser.
+    if cookies_file:
+        cookie_sources = [("file", cookies_file)]
     else:
-        browsers = BROWSER_ORDER
+        browser_cfg = config.get("cookies_browser", "auto")
+        if browser_cfg and browser_cfg.lower() == "none":
+            cookie_sources = [(None, None)]
+        elif browser_cfg and browser_cfg.lower() != "auto":
+            cookie_sources = [("browser", browser_cfg)]
+        else:
+            cookie_sources = [("browser", b) for b in BROWSER_ORDER]
 
     console.print(Panel(
         f"[bold]{url}[/bold]\n[dim]Saving to → {save_path}[/dim]",
@@ -143,10 +148,15 @@ def cli(ctx, url, quality, audio_only, path, playlist):
     ))
 
     try:
-        for browser in browsers:
-            cookie_args = ["--cookies-from-browser", browser] if browser else []
-            if browser:
-                console.print(f"[dim]🍪 Trying cookies from [bold]{browser}[/bold]…[/dim]")
+        for kind, value in cookie_sources:
+            if kind == "file":
+                cookie_args = ["--cookies", value]
+                console.print(f"[dim]🍪 Using cookies file [bold]{value}[/bold]…[/dim]")
+            elif kind == "browser":
+                cookie_args = ["--cookies-from-browser", value]
+                console.print(f"[dim]🍪 Trying cookies from [bold]{value}[/bold]…[/dim]")
+            else:
+                cookie_args = []
 
             # Primary: android player client (more reliable past geo/login walls)
             primary_cmd = cmd + cookie_args + ["--extractor-args", "youtube:player_client=android", url]

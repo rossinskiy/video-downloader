@@ -3,8 +3,11 @@
 import click
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
@@ -43,6 +46,95 @@ def get_save_path(config):
 # Always invoke yt-dlp through the same interpreter that runs dlme, so we use
 # the pip-installed package and not some older yt-dlp.exe earlier in PATH.
 YT_DLP = [sys.executable, "-m", "yt_dlp"]
+
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# TikTok slideshows ("photo mode") are not videos: yt-dlp has no extractor for
+# /photo/ URLs and can only reach the post's audio track. The images, and the
+# short clips behind "live" photos, are fetched separately.
+TIKTOK_PHOTO_RE = re.compile(r"tiktok\.com/@[\w.-]+/photo/(\d+)")
+TIKTOK_SHORT_RE = re.compile(r"(?:vm|vt)\.tiktok\.com/|tiktok\.com/t/")
+
+
+def http_get(url, timeout=30, data=None):
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"User-Agent": BROWSER_UA, "Referer": "https://www.tiktok.com/"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read(), resp.url
+
+
+def resolve_tiktok_url(url):
+    """Follow a vt./vm. short link to the real post URL."""
+    if not TIKTOK_SHORT_RE.search(url):
+        return url
+    try:
+        return http_get(url, timeout=20)[1]
+    except Exception:
+        return url
+
+
+def download_tiktok_photos(url, save_path):
+    """Download a TikTok slideshow: every image, every live-photo clip, the audio.
+
+    Returns True when at least one file was saved.
+    """
+    post_id = TIKTOK_PHOTO_RE.search(url).group(1)
+    out_dir = save_path / f"tiktok_{post_id}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    console.print("[bold cyan]🖼 TikTok photo post[/bold cyan]: fetching images…")
+
+    try:
+        body = urllib.parse.urlencode({"url": url, "hd": "1"}).encode()
+        raw, _ = http_get("https://www.tikwm.com/api/", data=body)
+        data = json.loads(raw).get("data") or {}
+    except Exception as e:
+        console.print(f"[bold red]✗ Could not read the post:[/bold red] {e}")
+        return False
+
+    images = data.get("images") or []
+    lives = data.get("live_images") or []
+    if not images:
+        console.print("[bold red]✗ No images found in this post.[/bold red]")
+        return False
+
+    saved = 0
+    for i, img_url in enumerate(images, 1):
+        for name, src in (
+            (f"photo_{i}.jpeg", img_url),
+            (f"photo_{i}_live.mp4", lives[i - 1] if i <= len(lives) else None),
+        ):
+            if not src:
+                continue
+            try:
+                blob, _ = http_get(src, timeout=60)
+            except Exception as e:
+                console.print(f"[yellow]⚠ {name} failed: {e}[/yellow]")
+                continue
+            (out_dir / name).write_bytes(blob)
+            kind = "live photo" if name.endswith(".mp4") else "photo"
+            console.print(f"[green]✓[/green] {name} [dim]({len(blob) // 1024} KB, {kind})[/dim]")
+            saved += 1
+
+    music = data.get("music") or (data.get("music_info") or {}).get("play")
+    if music:
+        try:
+            blob, _ = http_get(music, timeout=60)
+            (out_dir / "audio.mp3").write_bytes(blob)
+            console.print(f"[green]✓[/green] audio.mp3 [dim]({len(blob) // 1024} KB, soundtrack)[/dim]")
+            saved += 1
+        except Exception as e:
+            console.print(f"[yellow]⚠ audio.mp3 failed: {e}[/yellow]")
+
+    if saved:
+        console.print(f"\n[bold green]✓ Done![/bold green] {saved} files in [dim]{out_dir}[/dim]")
+        return True
+    return False
 
 def check_yt_dlp():
     try:
@@ -97,6 +189,22 @@ def cli(ctx, url, quality, audio_only, path, playlist, cookies_file):
     config = load_config()
     save_path = Path(path) if path else get_save_path(config)
     save_path.mkdir(parents=True, exist_ok=True)
+
+    # A vt./vm. link hides what it points at, so resolve it before deciding.
+    if TIKTOK_SHORT_RE.search(url):
+        url = resolve_tiktok_url(url)
+
+    # TikTok photo posts have no video to hand to yt-dlp.
+    if TIKTOK_PHOTO_RE.search(url) and not audio_only:
+        console.print(Panel(
+            f"[bold]{url}[/bold]\n[dim]Saving to \u2192 {save_path}[/dim]",
+            title="[bold green]\u2b07 Downloading[/bold green]",
+            border_style="green"
+        ))
+        if download_tiktok_photos(url, save_path):
+            return
+        console.print("\n[bold red]\u2717 Download failed.[/bold red] The post may be private or deleted.")
+        sys.exit(1)
 
     # Build yt-dlp command
     cmd = list(YT_DLP)
